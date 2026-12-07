@@ -41,6 +41,7 @@ if not sharded:
 
 rollouts, missing = [], []
 counters = collections.Counter()
+route_fixes, rebuilt = set(), []
 for part in parts:
     summary = os.path.join(part, "aggregate", "results-summary.json")
     if not os.path.exists(summary):
@@ -48,6 +49,12 @@ for part in parts:
         continue
     with open(summary) as f:
         rollouts += json.load(f)["rollouts"]
+    # ROUTE_FIX (run_eval.sh): recorded per part; its rebuilt routes, one scene per line
+    path = os.path.join(part, "route_fix.txt")
+    route_fixes.add(open(path).read().strip() if os.path.exists(path) else "none")
+    path = os.path.join(part, "route_fix_rebuilt.txt")
+    if os.path.exists(path):
+        rebuilt += [s for s in open(path).read().split() if s]
     # driver counters: last "session=<id> key=value ..." line per session
     log = os.path.join(part, "driver.log")
     if os.path.exists(log):
@@ -183,6 +190,12 @@ if result["crashed_rollouts"]:
 if counters:
     result["driver_counters"] = dict(sorted(counters.items()))
     emit("driver:    " + ", ".join(f"{k}={v}" for k, v in sorted(counters.items())))
+result["route_fix"] = "/".join(sorted(route_fixes)) or "none"
+result["route_fix_rebuilt"] = sorted(set(rebuilt))
+if route_fixes - {"none"}:
+    emit(f"route fix: {result['route_fix']} ({len(result['route_fix_rebuilt'])} route(s) rebuilt with the recorded "
+         "yaw; not the challenge's protocol)" + ("  WARNING: parts ran with different ROUTE_FIX"
+                                              if len(route_fixes) > 1 else ""))
 
 
 

@@ -389,6 +389,7 @@ GPU=1 BASEPORT=6100 DRIVER_PORT=7001 bash run_eval.sh diffusiondrive dev
 | `N_ROLLOUTS` | `1` | rollouts per scene |
 | `VIDEO` | dev: on, otherwise off | `eval.video.render_video` |
 | `WIZARD_OVERRIDES` | – | extra wizard overrides, space-separated |
+| `ROUTE_FIX` | `none` | nuPlan: `yaw` drives the 10 scenes whose route folds back (section 11, [Route errors](#route-errors)); not the challenge's protocol |
 | `RUNS_ROOT` | `./runs` | where run folders go |
 
 **Timing.** The MTGS renderer starts in about 10 s with a warm file cache, but can take ~5 min
@@ -431,7 +432,7 @@ A PAI scene takes 3–5 min of one GPU, so the validation set is about 20–40 G
 | `SCENE_LIST=file.yaml` | take the scenes from that file (`scenes.scene_ids`) instead of `navtest_full` (use an absolute path) |
 | `TRACK=pai` | run the PAI track (needs a `SCENE_LIST`) |
 | `SHARD_LIMIT=N` | keep only the first N scenes of each shard (smoke tests) |
-| `N_ROLLOUTS`, `VIDEO`, `EGO_HOOD`, `WIZARD_OVERRIDES`, `DRIVOR_CHECKPOINT_PATH`, … | passed on to every shard |
+| `N_ROLLOUTS`, `VIDEO`, `EGO_HOOD`, `WIZARD_OVERRIDES`, `ROUTE_FIX`, `DRIVOR_CHECKPOINT_PATH`, … | passed on to every shard |
 
 - **Monitoring:** `squeue -u $USER`; per node `runs/<RUN>/slurm-<job>_<task>.out`; per shard
   `runs/<RUN>/shard_XXX.out` and `runs/<RUN>/shard_XXX/{driver.log,wizard.log,txt-logs/}`.
@@ -648,6 +649,7 @@ and distance are frozen.
   score 0, as in AlpaSim's own aggregation, and is left out of the other columns. On the nuPlan
   track, 10 of the 1,485 scenes crash for every driver with `Waypoint N fails sanity check:
   route folds back on itself` (AlpaSim's route generator; all are near-stationary scenes).
+  `ROUTE_FIX=yaw` drives them instead (see *Route errors* below).
 - **Driver counters.** The `driver:` line sums the per-session counters that the DrivoR and
   SimScale adapters log. `straight_fallback` and `inference_error` should be **0**; otherwise
   some decisions didn't come from the model.
@@ -656,6 +658,32 @@ and distance are frozen.
   Score ([documentation](https://ln2697.github.io/navhard-leaderboard-2/docs/)).
   `$ALPASIM_REPO/e2e_challenge/local_evaluation/evaluate.py` runs the same fit locally (it needs
   at least 6 runs).
+
+<a id="route-errors"></a>
+### Route errors (`ROUTE_FIX=yaw`)
+
+On the nuPlan track the runtime builds the ego's route from the recorded drive when a rollout starts, matching each
+recorded position to the map's lanes with the heading of the motion to the next position. In 10 navtest scenes
+(`configs/nuplan_scenes/navtest_route_errors.yaml`) the ego stands at a stop and its recorded position drifts back a
+few centimetres while its yaw stays steady: the motion heading turns by 180°, the lane matched is the opposing one,
+and the route folds back on itself. The runtime refuses it before any drive call, so these scenes score 0 for every
+driver (about 0.7 point of a navtest score).
+
+`ROUTE_FIX=yaw` (nuPlan only, off by default) rebuilds such a route with each position's lanes matched by the ego's
+**recorded yaw** instead; the lane sequence, projection and sanity checks are the runtime's. A route that passes the
+runtime's check is never touched, so the other 1,475 scenes run exactly as without it. It is a research setting, not
+the challenge's protocol: report scores run with it as such.
+
+```bash
+ROUTE_FIX=yaw bash slurm/submit.sh drivor 2 drivor_full_routefix
+ROUTE_FIX=yaw SCENE_LIST=$PWD/configs/nuplan_scenes/navtest_route_errors.yaml bash slurm/submit.sh drivor 1 drivor_routefix_10
+```
+
+AlpaSim's checkout is not modified. `lib/run_alpasim_local.py` puts `lib/route_fix/` first on the runtime's
+`PYTHONPATH`; its `sitecustomize.py` wraps `RouteGenerator.create` in every runtime process (its spawned workers
+included), after checking that the AlpaSim code it relies on is the pinned one (`e121e59`; a different AlpaSim stops
+with the functions whose source changed). Each run records `route_fix.txt`, each rebuilt route's scene in
+`route_fix_rebuilt.txt`, and the summary prints a `route fix:` line.
 
 ### Videos
 
