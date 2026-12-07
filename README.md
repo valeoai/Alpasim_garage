@@ -199,6 +199,7 @@ Paths derived from `PROJECT`, which you rarely need to change:
 | `ALPASIM_NUPLAN_ROOT` | `$PROJECT/alpasim-nuplan-track` | nuPlan-track data |
 | `ALPASIM_PAI_ROOT` | `$PROJECT/alpasim-pai` | PAI scenes, under `nre-artifacts/` |
 | `NRE_IMAGE`, `NRE_SIF` | `nvcr.io/nvidia/nre/nre-ga:26.04`, `$PROJECT/images/nre-ga_26.04.sif` | PAI renderer image, and its Apptainer build |
+| `CONTAINER_RUNTIME` | `apptainer`, else `singularity` | the renderer's container runtime; `pcocc-rs` on clusters that have only pcocc-rs ([section 13](#pcocc-rs)) |
 | `CKPT_ROOT` | `ckpts` (in this repo) | driver checkpoints; `NRE_HARMONIZER_DIR` = `$CKPT_ROOT/nvidia_renderer_ckpt` |
 | `CACHE_ROOT` | `$PROJECT/.cache` | pip/uv/cargo/Hugging Face/torch-extension caches |
 | `ENV_MANAGER`, `ALPASIM_ENV` | `micromamba`, `alpasim` | `conda` also works (then set `CONDA_ROOT`); `ALPASIM_ENV` may be a path (prefix env) |
@@ -753,6 +754,27 @@ unchanged. Every other service is a host process. Three things Docker doesn't ne
 The renderer's `--egocar-hood-dir` is bound from `$ALPASIM_PAI_ROOT/nre-artifacts/ego-hoods`
 (section 6.2). The harmonizer checkpoint is bound read-only at NRE's default cache path
 (`~/.cache/nre/harmonizer`).
+
+<a id="pcocc-rs"></a>
+**Clusters with pcocc-rs only** (e.g. TGCC's Topaze). With `CONTAINER_RUNTIME=pcocc-rs`, the
+renderer runs with `pcocc-rs run` instead, from an image pcocc-rs imported (it does not read
+`.sif` files). Import the official image once, from a `docker save` archive of it (such clusters
+often have no internet):
+
+```bash
+pcocc-rs image import docker-archive:nre-ga_26.04.tar <repo>:nre-ga_26.04
+export CONTAINER_RUNTIME=pcocc-rs NRE_PCOCC_IMAGE=<repo>:nre-ga_26.04
+export NRE_PCOCC_TMPDIR=$SCRATCH/pcocc_overlays     # optional; default <run dir>/pcocc
+```
+
+The same rules as above hold, in pcocc-rs's terms: compose volumes become `--mount`s; the
+image's read-only root gets a `--writable` overlay, which pcocc-rs keeps under `TMPDIR`, so each
+launch gets its own dir under `NRE_PCOCC_TMPDIR` (on a file system with user xattrs, such as
+Lustre; not a job's tmpfs), removed when the run ends. pcocc-rs keeps the user's `HOME` and has
+no working-directory flag, so `HOME` is a dir of that overlay holding the harmonizer link, and a
+shell starts the renderer in the image's working dir. A scene cache's `.usdz` links that point
+outside `/ccc` (which TGCC's containers see) get their targets' dirs mounted too. A shared image
+repository is pcocc-rs's own setting (`PCOCC_CONFIG_PATH`).
 
 ---
 
