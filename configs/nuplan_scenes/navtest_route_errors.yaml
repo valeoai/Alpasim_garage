@@ -1,0 +1,15 @@
+# The 10 navtest scenes whose map route folds back as the runtime builds it ("Waypoint N fails sanity check: route
+# folds back on itself"): they crash before any drive call for every driver and score 0, unless ROUTE_FIX=yaw
+# (README section 11, "Route errors"). Scene list for slurm/ (SCENE_LIST=...) or run_eval.sh.
+scenes:
+  scene_ids:
+  - 2021.08.30.13.45.25_veh-40_00878_01104-257d737fc3865fd1
+  - 2021.08.30.14.54.34_veh-40_00439_00835-1ca75f05f31d51cc
+  - 2021.08.30.14.54.34_veh-40_00439_00835-673a88a4037f5b6b
+  - 2021.09.16.17.40.09_veh-45_02539_02745-a96abad3a09753c5
+  - 2021.09.16.19.12.04_veh-42_01438_01677-3d37ed78124057a1
+  - 2021.09.16.19.27.01_veh-45_00472_00711-e5599a8884235d93
+  - 2021.09.16.19.49.00_veh-42_00990_01609-458e833803315b4f
+  - 2021.09.16.19.49.00_veh-42_00990_01609-a067e1b873c8534d
+  - 2021.09.29.19.02.14_veh-28_03198_03360-f1ceb70bd72a5048
+  - 2021.10.06.08.16.17_veh-52_00922_01296-da751fd130625cce

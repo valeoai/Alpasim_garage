@@ -27,6 +27,9 @@
 #   TRACK=nuplan|pai  challenge track (default nuplan)
 #   EGO_HOOD=1|0      PAI: draw the ego hood on the front camera, as in the challenge (default 1)
 #   WIZARD_OVERRIDES  extra wizard overrides, space-separated (also reaches SLURM shards)
+#   ROUTE_FIX=none|yaw  nuPlan: rebuild a map route that folds back with the recorded ego yaw, so that the 10
+#                     navtest scenes the runtime otherwise refuses are driven (README section 11; not the
+#                     challenge's protocol; default none)
 set -euo pipefail
 type module >/dev/null 2>&1 || [ "${ALPASIM_RELOGIN:-}" = "$0" ] || ALPASIM_RELOGIN=$0 exec bash -l "$0" "$@"
 HPC_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -58,6 +61,12 @@ case $TRACK in
        [ -z "$hood" ] || TRACK_ARGS+=("$hood") ;;
   *) echo "ERROR: TRACK must be nuplan or pai, not '$TRACK'" >&2; exit 1 ;;
 esac
+export ROUTE_FIX=${ROUTE_FIX:-none}
+case $ROUTE_FIX in
+  none) ;;
+  yaw) [ "$TRACK" = nuplan ] || { echo "ERROR: ROUTE_FIX is for the nuPlan track's map route" >&2; exit 1; } ;;
+  *) echo "ERROR: ROUTE_FIX must be none or yaw, not '$ROUTE_FIX'" >&2; exit 1 ;;
+esac
 
 load_modules
 activate_env
@@ -66,7 +75,8 @@ activate_env
 # the array from AlpaSim.
 for var in $(compgen -e | grep '^SLURM_ARRAY_' || true); do unset "$var"; done
 mkdir -p "$LOG_DIR"
-echo ">> driver $DRIVER, track $TRACK$([ "$TRACK" = pai ] && echo " (ego hood ${EGO_HOOD:-1})"), preset $PRESET, GPU $GPU, ports $BASEPORT/$((BASEPORT + 1)) + driver :$ALPASIM_DRIVER_PORT"
+echo "$ROUTE_FIX" > "$LOG_DIR/route_fix.txt"   # recorded: tools/summarize_run.py reports it
+echo ">> driver $DRIVER, track $TRACK$([ "$TRACK" = pai ] && echo " (ego hood ${EGO_HOOD:-1})")$([ "$ROUTE_FIX" != none ] && echo " (route fix $ROUTE_FIX)"), preset $PRESET, GPU $GPU, ports $BASEPORT/$((BASEPORT + 1)) + driver :$ALPASIM_DRIVER_PORT"
 echo ">> output: $LOG_DIR"
 
 # 1. driver, in the background on this GPU

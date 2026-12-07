@@ -166,6 +166,13 @@ def start(name: str, svc: dict) -> subprocess.Popen:
         env["TORCH_EXTENSIONS_DIR"] = os.path.join(base, f"arch_{slug}")
     if gpus:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(gpus)
+    # ROUTE_FIX (nuPlan, opt-in): the runtime's processes rebuild a map route that folds back with the recorded
+    # yaw (lib/route_fix/alpasim_route_fix.py); its sitecustomize.py installs that in each of them, workers included.
+    if name.startswith("runtime") and os.environ.get("ROUTE_FIX", "none") != "none":
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "route_fix")
+        env["PYTHONPATH"] = here + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["ALPASIM_ROUTE_FIX"] = os.environ["ROUTE_FIX"]
+        env["ALPASIM_ROUTE_FIX_LOG"] = str(log_dir / "route_fix_rebuilt.txt")
     print(f">> {name}: {cmd.splitlines()[-1]}", flush=True)
     log = open(txt_logs / f"{name}.log", "w")
     return subprocess.Popen(["bash", "-c", cmd], env=env, cwd=repo, stdout=log,
