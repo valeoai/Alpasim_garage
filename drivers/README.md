@@ -107,3 +107,25 @@ decisions, and `straight_fallback=0, inference_error=0`.
   (`drivor/drivor_alpasim/pai_views.py`; the SimScale drivers use the same module).
 - **Cost:** about 120 ms per step (60 ms preprocessing + 58 ms model) and 0.8 GiB
   of GPU memory.
+
+## Interactive and long-blocking drivers
+
+A driver may take as long as it likes to answer `drive`: AlpaSim's runtime puts no deadline on the
+call, and the simulation simply waits in it (the renderer, controller and physics services sit idle
+meanwhile). This is how a human, a search procedure or a coding agent that thinks for minutes or hours
+can drive a scene step by step. Three things to keep in mind:
+
+- **Your own server's timeouts.** Nothing in gRPC ends a call that the client set no deadline for,
+  but a driver that waits on a queue or a lock with a timeout ends the call itself. `drive` returning
+  an error ends the rollout.
+- **Startup.** The runtime checks that the driver answers `get_version` within
+  `runtime.endpoints.startup_timeout_s` (4 min) of its own start: listen before you start the
+  simulation (`tools/wait_for_driver.py` waits for that), then take your time.
+- **The scene's first 1.7 s on the PAI track replay the recording**, and the runtime ignores what
+  `drive` returns there. `runtime.simulation_config.skip_driver_during_force_gt=true` makes it skip
+  those calls (it still sends their images and egomotion), so a slow driver does not spend its time
+  on them. The driven steps are the same either way.
+
+If you would rather step the simulation from your own loop than serve gRPC, use the step-wise env
+of `alpasim_garage` (README section 16): it hosts the driver in your process and returns at every
+`drive` call.
