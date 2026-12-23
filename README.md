@@ -48,7 +48,8 @@ score and failure reason on every one of the 1,485 nuPlan scenes**
 13. [The PAI track: how NRE runs under Apptainer](#13-the-pai-track-how-nre-runs-under-apptainer)
 14. [Troubleshooting](#14-troubleshooting)
 15. [Known differences from the official evaluation](#15-known-differences-from-the-official-evaluation)
-16. [Credits and license](#16-credits-and-license)
+16. [Using it from an external harness (step-wise env)](#16-using-it-from-an-external-harness-step-wise-env)
+17. [Credits and license](#17-credits-and-license)
 
 ---
 
@@ -143,6 +144,10 @@ slurm/
 lib/
   common.sh                   module/env/driver helpers used by every script
   run_alpasim_local.py        runs the wizard's docker-compose.yaml as host processes
+alpasim_garage/               step-wise env for an external harness (section 16): env, driver servicer,
+                              plan → trajectory, f-theta camera model, port ranges
+env.sh                        source it to use alpasim_garage from another program (section 16)
+tests/                        unit tests of alpasim_garage, no GPU (python -m pytest tests)
 configs/
   nuplan_scenes/navtest_part001.yaml   100 nuPlan scenes of the first data tarball (quick check)
   pai_scenes/nurec_curated_val.yaml    the 441 PAI validation scenes
@@ -153,6 +158,8 @@ tools/
   annotate_video.py           add a legend strip to a rollout video
   make_montage.py             join rollout videos of one drive in log order
   compare_videos.py           two drivers side by side on the same scenes
+  scripted_drive.py           drive a PAI scene with a scripted plan through alpasim_garage (GPU smoke test)
+  compare_traces.py           compare two scripted_drive.py traces (parity checks)
 ckpts/                        checkpoints (git-ignored; filled by setup/download_checkpoints.sh)
 runs/                         outputs (git-ignored)
 ```
@@ -825,7 +832,117 @@ repository is pcocc-rs's own setting (`PCOCC_CONFIG_PATH`).
 
 ---
 
-## 16. Credits and license
+## 16. Using it from an external harness (step-wise env)
+
+`run_eval.sh` evaluates a driver *process*. Some programs want to *be* the driver and step the
+simulation themselves, one `drive` call at a time: a gym loop, a search procedure, or a coding agent
+that thinks for minutes or hours between two calls (for example
+[Reins](https://github.com/valeoai/Reins)). `alpasim_garage/` is for them. It plays **PAI-track
+scenes** with the same stack as section 8 (NRE under Apptainer with its harmonizer, the physics
+service, the ego hood) and hosts the driver's gRPC server in the caller's process. Nothing in it
+changes how `run_eval.sh` and `slurm/` evaluate drivers, so the baselines' scores stay as they are.
+
+```bash
+source env.sh            # config.sh, the modules, the alpasim env; this repo on PYTHONPATH
+```
+
+```python
+from alpasim_garage.env import AlpasimDriveEnv, EnvConfig
+
+env = AlpasimDriveEnv(EnvConfig(
+    scenes=("clipgt-01d503d4-449b-46fc-8d78-9085e70d3554",),
+    skip_force_gt_drive=True,            # no drive call while the recording is replayed (first 1.7 s)
+    renderer_cache_size=2,               # NRE's scene cache: leaves GPU memory to other stacks
+    plan_poses=40, plan_timestep=0.1,    # the action: 40 rig-frame poses, 0.1 s apart
+    drive_timeout_s=86400,               # a drive call may wait a day for step()
+    wizard_overrides=("controller=default",)))   # AlpaSim's linear MPC instead of the preset's
+obs, info = env.reset()                          # starts the services, returns at the first drive call
+done = False
+while not done:
+    plan = my_planner(info, env._ep.snapshot)    # (40, 3): x, y, yaw of the rig origin
+    obs, reward, terminated, done, info = env.step(plan)
+print(info["episode_metrics"]["alpasim_score"], info["episode_metrics"]["alpasim_failure"])
+env.close()
+```
+
+**How it works.** `reset()` starts an in-process `EgodriverService` (`alpasim_garage/driver_server.py`),
+runs the wizard for the scene, and starts `lib/run_alpasim_local.py` in a subprocess, exactly as
+`run_eval.sh TRACK=pai` does. It returns at the runtime's first `drive` call. `step(plan)` anchors
+the plan at the ego pose of the images' time and answers the pending call with a trajectory from now
+to the query time, sampled on the plan's clock at or after now (`alpasim_garage/trajectory.py`; for DrivoR's 8 poses at
+0.5 s it is the same trajectory the DrivoR adapter returns). It then returns at the next call. When the
+runtime closes the session, `step` waits for the rollout's score and returns `done=True`. The score
+is read from AlpaSim's own `aggregate/results-summary.json`, the file the baselines are scored from.
+Each `reset()` starts a fresh stack (1–3 min with NRE): the runtime plays one scene and exits.
+
+| What | Where |
+|---|---|
+| Observation | `info`: `ego_pose` (x, y, yaw of the rig in the scene's local frame at the images' time), `speed`, `velocity`, `acceleration` (rig frame), `route_xy` (the route section AlpaSim sends, rig frame, NaN-padded), `timestamp_us`; at the end `episode_metrics` (`alpasim_score`, `alpasim_failure`, AlpaSim's other per-rollout metrics) |
+| Camera images | `env._ep.snapshot.jpegs` (camera id → JPEG of the latest synchronized set, at `snapshot.image_time_us`); `obs` holds them decoded unless `render=False` |
+| Calibration | `env.driver.session(env._ep.uuid)`: `available_cameras` (f-theta intrinsics, `rig_to_camera`), `bounding_box`, `rig_to_bounding_box` |
+| Cameras | `rig="pai"`: all six (the telephoto included); `rig="pai_views"`: the five nuPlan-like views are made from. `env.driver.cameras` can be changed before `reset()` |
+| Raw messages | wrap `EgoDriver.start_session` / `submit_image_observation` / `submit_egomotion_observation` on the class before creating the env |
+| f-theta model | `alpasim_garage.ftheta.FthetaCamera(calib).project(rays, (h, w)) -> (pixels, theta, ok)`: the drivers' own (`pai_views.py`) |
+
+**Waiting in `drive`.** AlpaSim's runtime puts no deadline on a `drive` call: the simulation waits
+there while the caller thinks (`drivers/README.md`, "Interactive and long-blocking drivers"). The
+env's own limits are `drive_timeout_s` (how long a call waits for `step()`), `step_timeout_s` (the
+runtime's compute between two calls, and the scoring at the end) and `start_timeout_s`.
+
+**Several scenes per GPU.** Run one env per scene, each in its own process with its own `log_dir`
+and its own port range: `ALPASIM_GARAGE_PORTS=$(python -m alpasim_garage.ports J)` gives the J-th
+stack on this process's GPU (0 to 24) a range that no other stack on the node has
+(`alpasim_garage/ports.py`). Each stack gets its own scene root (`<log_dir>/scene_root`: a link to
+`$ALPASIM_PAI_ROOT`'s scenes and a copy of the hood images) and its own `/tmp` in NRE's container.
+So a read-only shared copy of the scenes is enough, and NRE draws the hood even where the copy's
+`ego-hoods/` is empty. A missing hood is an error, never a silent omission.
+
+**The hood and Apptainer.** The scene root's link is bound into NRE's container through
+`SINGULARITY_BIND`/`APPTAINER_BIND` (Apptainer does not follow links out of a bound folder). On a
+cluster where containers may only run from a vetted folder (Jean Zay: `idrcontmgr`), point
+`NRE_SIF` there.
+
+**An AlpaSim installed another way** (a uv venv, another repository's install): set
+`ALPASIM_SITE_ENV` to a script that activates it and sets `ALPASIM_ROOT` (or `ALPASIM_REPO`),
+`ALPASIM_PAI_ROOT`, `NRE_SIF` and `NRE_HARMONIZER_DIR`. `env.sh` then sources it instead of activating
+this repository's env.
+
+**Checks.**
+
+```bash
+python -m pytest tests                     # no GPU: projection, ports, plan anchoring, the env's loop on a fake runtime
+# one GPU (about 10 min): a scripted drive (along the route at 6 m/s, stopping where it ends)
+python tools/scripted_drive.py clipgt-01d503d4-449b-46fc-8d78-9085e70d3554 runs/scripted_dev
+python tools/compare_traces.py <trace.json> <trace.json>    # two runs: same replies, poses, score?
+```
+
+`scripted_drive.py --backend drive_gym` runs the same plans through Drive_gym's env (a private
+valeo.ai repository that `alpasim_garage` replaces), for parity checks; `--block-at K --block-s S`
+holds the K-th drive call for S seconds.
+
+**Checked on Jean Zay** (one H100 80 GB, NRE `nre-ga:26.04` with the harmonizer, AlpaSim 1b024f0,
+the dev scene `clipgt-01d503d4…`, the configuration above; 2026-12-21):
+
+| Check | Result |
+|---|---|
+| Unit tests in the alpasim env | 28 passed, including the byte-for-byte check against Drive_gym's plan anchoring (200 random 40-pose plans) |
+| A scripted drive, end to end | 180 driven steps, score 1.0; all six cameras reached the driver; NRE loaded the hood (`Available egocar masks: hyperion_8, hyperion_8_1`) |
+| Parity with Drive_gym's env (the same scripted plans) | every one of the 180 `DriveResponse`s byte-identical, every ego pose identical, the same score (1.0) and failure (none) |
+| Three scenes at once on one GPU, one port range each | all three driven and scored, each run's summary holding only its own scene; peak GPU memory 24 GB |
+| A `drive` call held for 40 min (in one of those three) | the scene went on as if nothing had happened: the same 180 replies, poses and score as Drive_gym's run alone |
+
+Timing on that H100: the services and the first drive call take 2 min alone (3–4 min with three
+stacks starting together), then 0.57 s per step alone (0.7–1.3 s with three), and 20–40 s to
+score the rollout.
+
+**Licences.** This repository ships no model and no renderer. NRE's image and its harmonizer are
+NVIDIA's, under their own terms (section 6.2). The NuRec scenes are under the dataset's licence.
+Perception models a harness may add (for example FlexFuser, non-commercial) come with their own
+licences. Check them before any commercial use.
+
+---
+
+## 17. Credits and license
 
 - [AlpaSim](https://github.com/NVlabs/alpasim) © NVIDIA, Apache-2.0. The SimScale sample drivers
   in `drivers/simscale/` are AlpaSim's (see `drivers/simscale/README.md`); the DrivoR adapter's
